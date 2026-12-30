@@ -216,7 +216,7 @@ jobs:
         run: |
           set -euo pipefail
           version="0.0.0"
-          runtime_version="${GITHUB_REF_NAME}"
+          runtime_version="sha-${GITHUB_SHA::7}"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "Release tag must match vX.Y.Z: ${GITHUB_REF_NAME}" >&2
@@ -231,9 +231,28 @@ jobs:
           sed -i -E "s/^(  MAGNETRON_VERSION: ).*/\1\"${runtime_version}\"/" apko.yaml
           sed -i -E "s/^(  MAGNETRON_REVISION: ).*/\1${GITHUB_SHA}/" apko.yaml
 
-      - name: Build pull request image tar
-        if: github.event_name == 'pull_request'
-        run: apko build apko.yaml magnetron:pr magnetron.tar -k melange.rsa.pub
+      - name: Qualify both runtime filesystems before publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          apko build apko.yaml magnetron:check magnetron.tar -k melange.rsa.pub
+          scan="$(mktemp -d)"
+          cd "$scan"
+          curl -fsSL --retry 3 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o trivy.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz" | sha256sum -c -
+          tar xzf trivy.tar.gz trivy
+          tar xf "$GITHUB_WORKSPACE/magnetron.tar"
+          for arch in amd64 arm64; do
+            layer="$(jq -er --arg arch "$arch" '[.[] | select(.RepoTags[0] | endswith("-" + $arch)) | .Layers[]] | if length == 1 then .[0] else error("expected one apko layer") end' manifest.json)"
+            mkdir "$arch"
+            tar xzf "$layer" -C "$arch" --exclude='dev/*' --exclude='./dev/*'
+            test -s "$arch/usr/share/magnetron/node_modules/next/package.json"
+            ./trivy rootfs --scanners vuln --list-all-pkgs --format json --output "$arch.json" "$arch"
+            jq -e 'any(.Results[]; .Type == "wolfi") and any(.Results[].Packages[]?; .Name == "next")' "$arch.json"
+            jq -r '.Results[].Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") | [.Severity,.PkgName,.VulnerabilityID,.FixedVersion] | @tsv' "$arch.json"
+            jq -e 'all(.Results[].Vulnerabilities[]?; .Severity != "CRITICAL")' "$arch.json"
+          done
+
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
