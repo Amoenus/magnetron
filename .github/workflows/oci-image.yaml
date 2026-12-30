@@ -248,9 +248,12 @@ jobs:
             tar xzf "$layer" -C "$arch" --exclude='dev/*' --exclude='./dev/*'
             test -s "$arch/usr/share/magnetron/node_modules/next/package.json"
             ./trivy rootfs --scanners vuln --list-all-pkgs --format json --output "$arch.json" "$arch"
-            jq -e 'any(.Results[]; .Type == "wolfi") and any(.Results[].Packages[]?; .Name == "next")' "$arch.json"
-            jq -r '.Results[].Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") | [.Severity,.PkgName,.VulnerabilityID,.FixedVersion] | @tsv' "$arch.json"
-            jq -e 'all(.Results[].Vulnerabilities[]?; .Severity != "CRITICAL")' "$arch.json"
+            jq -e 'any(.Results[]; .Type == "wolfi")' "$arch.json"
+            # The APK owns the standalone Next.js tree. Scan it separately so Trivy sees its bundled dependencies.
+            ./trivy rootfs --scanners vuln --list-all-pkgs --format json --output "$arch-app.json" "$arch/usr/share/magnetron"
+            jq -e 'any(.Results[].Packages[]?; .Name == "next")' "$arch-app.json"
+            jq -r '.Results[].Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") | [.Severity,.PkgName,.VulnerabilityID,.FixedVersion] | @tsv' "$arch.json" "$arch-app.json"
+            jq -es 'all(.[].Results[].Vulnerabilities[]?; .Severity != "CRITICAL")' "$arch.json" "$arch-app.json"
           done
 
 
